@@ -4,21 +4,11 @@
 #include <string>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <vector>
+
+#include "message_protocol.hpp"
 
 namespace dmabuf {
-
-// Metadata sent alongside each DMA-BUF fd. Keep it POD/trivially-copyable so
-// it can travel directly over a socket.
-struct FrameMeta {
-    uint32_t width;
-    uint32_t height;
-    uint32_t format;   // DRM FOURCC (e.g. DRM_FORMAT_YUYV)
-    uint32_t stride;   // bytes per line for plane 0
-    uint32_t size;     // total buffer size in bytes
-    uint32_t sequence; // frame counter, useful for FPS / debugging
-};
-
-constexpr const char* kDefaultSocketPath = "/tmp/dma_buf_socket";
 
 // RAII wrapper for a socket file descriptor.
 class ScopedFd {
@@ -49,13 +39,38 @@ int create_listening_socket(const std::string& path);
 // Client side: connect to a Unix domain stream socket.
 int connect_to_socket(const std::string& path);
 
-// Send the metadata struct followed by the DMA-BUF fd via SCM_RIGHTS
-// in a single sendmsg() call. Returns 0 on success, -1 on failure.
-int send_frame(int sock_fd, const FrameMeta& meta, int dmabuf_fd);
+// ========== New Message Protocol Functions ==========
 
-// Receive a metadata struct + a single DMA-BUF fd. The caller becomes the
-// owner of the returned fd and is responsible for closing it.
-// Returns 0 on success, -1 on failure, 1 on clean EOF.
-int recv_frame(int sock_fd, FrameMeta& meta, int& dmabuf_fd);
+// Send INIT message with all buffer FDs (uses SCM_RIGHTS)
+int send_init_message(int sock_fd, const InitMessage& init, 
+                     const std::vector<int>& fds);
+
+// Receive INIT message and all buffer FDs
+int recv_init_message(int sock_fd, InitMessage& init, 
+                     std::vector<int>& fds);
+
+// Send combined frame data (index + metadata) - NO SCM_RIGHTS needed
+int send_frame_data(int sock_fd, const FrameDataMessage& data);
+
+// Receive combined frame data
+int recv_frame_data(int sock_fd, FrameDataMessage& data);
+
+// Send ACK message
+int send_ack(int sock_fd, uint32_t sequence);
+
+// Receive ACK message
+int recv_ack(int sock_fd, uint32_t& sequence);
+
+// Send ERROR message
+int send_error(int sock_fd, uint32_t code, const char* msg);
+
+// Receive ERROR message
+int recv_error(int sock_fd, ErrorMessage& err);
+
+// Send CLOSE message
+int send_close(int sock_fd, uint32_t reason);
+
+// Receive CLOSE message
+int recv_close(int sock_fd, CloseMessage& close);
 
 } // namespace dmabuf

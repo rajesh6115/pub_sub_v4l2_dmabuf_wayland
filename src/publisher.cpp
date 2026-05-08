@@ -3,7 +3,7 @@
 // subscriber over a Unix domain socket.
 //
 // Flow per frame:
-//   DQBUF -> sendmsg(SCM_RIGHTS, fd) -> wait for 1-byte ack -> QBUF
+//   INIT (send all FDs once) -> FRAME_DATA (send index only) -> ACK -> QBUF
 //
 // The ack handshake is what keeps the producer/consumer synchronised: we
 // only re-queue a buffer once the subscriber is done sampling from it.
@@ -18,9 +18,11 @@
 #include <linux/videodev2.h>
 
 #include "socket_utils.hpp"
+#include "message_protocol.hpp"
 #include "v4l2_utils.hpp"
 
-using dmabuf::FrameMeta;
+using dmabuf::InitMessage;
+using dmabuf::FrameDataMessage;
 using dmabuf::ScopedFd;
 using dmabuf::V4l2Capture;
 
@@ -30,20 +32,6 @@ std::atomic<bool> g_running{true};
 
 void on_sigint(int) {
     g_running.store(false);
-}
-
-// Block until the subscriber has sent a single ACK byte back. This forms
-// our flow control: we never re-queue a buffer that the GPU might still
-// be sampling on the other side.
-bool wait_for_ack(int sock_fd) {
-    char ack = 0;
-    ssize_t n = ::recv(sock_fd, &ack, 1, 0);
-    if (n <= 0) {
-        if (n == 0) std::fprintf(stderr, "subscriber disconnected\n");
-        else        std::perror("recv ack");
-        return false;
-    }
-    return true;
 }
 
 } // namespace
@@ -82,7 +70,7 @@ int main(int argc, char** argv) {
 
     std::signal(SIGINT,  on_sigint);
     std::signal(SIGTERM, on_sigint);
-    std::signal(SIGPIPE, SIG_IGN); // we already pass MSG_NOSIGNAL but be safe
+    std::signal(SIGPIPE, SIG_IGN);
 
     V4l2Capture cap;
     if (!cap.open(device, width, height, v4l2_format)) return 1;
@@ -107,6 +95,29 @@ int main(int argc, char** argv) {
     ScopedFd client(client_raw);
     std::printf("publisher: subscriber connected\n");
 
+    // Build list of all buffer FDs (sent once at connection)
+    std::vector<int> all_buffer_fds;
+    for (const auto& buf : cap.buffers()) {
+        all_buffer_fds.push_back(buf.dmabuf_fd);
+    }
+
+    // Send INIT message with all buffer FDs (one-time setup)
+    InitMessage init{};
+    init.buffer_count = static_cast<uint32_t>(cap.buffers().size());
+    init.width = cap.width();
+    init.height = cap.height();
+    init.format = drm_fourcc;
+    init.stride = cap.stride();
+    init.size = cap.size_image();
+
+    std::fprintf(stderr, "publisher: about to send INIT message with %zu FDs\n", all_buffer_fds.size());
+    if (dmabuf::send_init_message(client.get(), init, all_buffer_fds) < 0) {
+        std::fprintf(stderr, "publisher: failed to send INIT message\n");
+        return 1;
+    }
+    std::printf("publisher: sent INIT with %u buffer FDs\n", init.buffer_count);
+    std::fprintf(stderr, "publisher: INIT message sent successfully\n");
+
     auto last_log = std::chrono::steady_clock::now();
     uint32_t frames_since_log = 0;
     uint32_t sequence = 0;
@@ -115,23 +126,27 @@ int main(int argc, char** argv) {
         uint32_t idx = 0;
         if (!cap.dequeue(idx)) break;
 
-        FrameMeta meta{};
-        meta.width = cap.width();
-        meta.height = cap.height();
-        meta.format = drm_fourcc;
-        meta.stride = cap.stride();
-        meta.size = cap.size_image();
-        meta.sequence = sequence++;
+        FrameDataMessage frame_data{};
+        frame_data.buffer_index = idx;
+        frame_data.sequence = sequence++;
+        frame_data.bytes_used = cap.buffers()[idx].bytesused;
 
-        int dmabuf_fd = cap.buffers()[idx].dmabuf_fd;
-        if (dmabuf::send_frame(client.get(), meta, dmabuf_fd) < 0) {
+        // Send combined frame data (index + metadata) - NO FDs needed!
+        if (dmabuf::send_frame_data(client.get(), frame_data) < 0) {
             cap.requeue(idx);
             break;
         }
-        if (!wait_for_ack(client.get())) {
+
+        // Wait for subscriber's ACK
+        uint32_t ack_seq = 0;
+        std::fprintf(stderr, "publisher: waiting for ACK...\n");
+        if (dmabuf::recv_ack(client.get(), ack_seq) != 0) {
+            std::fprintf(stderr, "publisher: failed to receive ACK\n");
             cap.requeue(idx);
             break;
         }
+        std::fprintf(stderr, "publisher: received ACK for sequence %u\n", ack_seq);
+
         if (!cap.requeue(idx)) break;
 
         ++frames_since_log;
@@ -141,7 +156,7 @@ int main(int argc, char** argv) {
         if (elapsed >= 1000) {
             std::printf("publisher: %.1f fps (%u frames)\n",
                         frames_since_log * 1000.0 / elapsed,
-                        meta.sequence);
+                        frame_data.sequence);
             std::fflush(stdout);
             frames_since_log = 0;
             last_log = now;

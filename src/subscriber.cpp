@@ -1,8 +1,8 @@
 // Subscriber: opens a Wayland xdg-toplevel window, sets up an EGL/GLES2
 // context on it, then loops:
-//   recvmsg(SCM_RIGHTS) -> EGLImageKHR(LINUX_DMA_BUF_EXT) ->
-//   glEGLImageTargetTexture2DOES -> draw quad -> eglSwapBuffers ->
-//   eglDestroyImage -> close(fd) -> send 1-byte ack
+//   INIT (receive all FDs once) -> FRAME_DATA (receive index only) ->
+//   EGLImageKHR(LINUX_DMA_BUF_EXT) -> glEGLImageTargetTexture2DOES ->
+//   draw quad -> eglSwapBuffers -> eglDestroyImage -> send ack
 //
 // The ack closes the loop with the publisher so it knows the buffer is
 // safe to re-queue.
@@ -15,12 +15,16 @@
 #include <string>
 #include <unistd.h>
 
+#include <wayland-client.h>
+
 #include "egl_utils.hpp"
 #include "socket_utils.hpp"
+#include "message_protocol.hpp"
 #include "wayland_utils.hpp"
 
 using dmabuf::EglContext;
-using dmabuf::FrameMeta;
+using dmabuf::InitMessage;
+using dmabuf::FrameDataMessage;
 using dmabuf::QuadRenderer;
 using dmabuf::ScopedFd;
 using dmabuf::WaylandWindow;
@@ -30,15 +34,6 @@ namespace {
 std::atomic<bool> g_running{true};
 
 void on_sigint(int) { g_running.store(false); }
-
-bool send_ack(int sock_fd) {
-    char ack = 1;
-    if (::send(sock_fd, &ack, 1, MSG_NOSIGNAL) != 1) {
-        std::perror("send ack");
-        return false;
-    }
-    return true;
-}
 
 } // namespace
 
@@ -63,67 +58,120 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    // We need at least one frame's metadata to size the window. Peek the
-    // first frame off the wire, then create the window with that size.
-    FrameMeta first_meta{};
-    int first_fd = -1;
-    int r = dmabuf::recv_frame(sock.get(), first_meta, first_fd);
-    if (r != 0) {
-        std::fprintf(stderr, "subscriber: failed to receive first frame\n");
+    // Receive INIT message with all buffer FDs (one-time setup)
+    std::fprintf(stderr, "subscriber: waiting for INIT message...\n");
+    InitMessage init{};
+    std::vector<int> raw_fds;
+
+    if (dmabuf::recv_init_message(sock.get(), init, raw_fds) != 0) {
+        std::fprintf(stderr, "subscriber: failed to receive INIT message\n");
         return 1;
     }
-    ScopedFd first_dmabuf(first_fd);
+    std::fprintf(stderr, "subscriber: INIT message received successfully\n");
 
-    std::printf("subscriber: first frame %ux%u format=0x%x stride=%u\n",
-                first_meta.width, first_meta.height,
-                first_meta.format, first_meta.stride);
+    std::printf("subscriber: received INIT with %u buffers (%ux%u format=0x%x stride=%u)\n",
+                init.buffer_count, init.width, init.height,
+                init.format, init.stride);
 
+    // Convert raw FDs to ScopedFd for RAII management
+    std::vector<ScopedFd> stored_fds;
+    for (int fd : raw_fds) {
+        stored_fds.emplace_back(fd);
+    }
+
+    // Create window based on init message
     WaylandWindow win;
-    if (!win.create(first_meta.width, first_meta.height, "dmabuf subscriber")) return 1;
+    if (!win.create(init.width, init.height, "dmabuf subscriber")) return 1;
 
     EglContext egl;
     if (!egl.init(win.display(), win.egl_window())) return 1;
 
     QuadRenderer renderer;
-    if (!renderer.init(first_meta.format)) return 1;
-    renderer.set_viewport(static_cast<int>(first_meta.width),
-                          static_cast<int>(first_meta.height));
+    if (!renderer.init(init.format)) return 1;
+    renderer.set_viewport(static_cast<int>(init.width),
+                          static_cast<int>(init.height));
 
     auto last_log = std::chrono::steady_clock::now();
     uint32_t frames_since_log = 0;
 
-    auto draw_one = [&](FrameMeta& meta, ScopedFd& dmabuf_fd) -> bool {
-        EGLImageKHR img = egl.import_dmabuf(dmabuf_fd.get(), meta);
-        if (img == EGL_NO_IMAGE_KHR) return false;
+    auto draw_one = [&](uint32_t buffer_index, uint32_t sequence) -> bool {
+        if (buffer_index >= stored_fds.size()) {
+            std::fprintf(stderr, "subscriber: invalid buffer index %u (max %zu)\n",
+                        buffer_index, stored_fds.size());
+            return false;
+        }
+
+        // Build FrameMeta from stored init data
+        dmabuf::FrameMeta meta{};
+        meta.width = init.width;
+        meta.height = init.height;
+        meta.format = init.format;
+        meta.stride = init.stride;
+        meta.size = init.size;
+        meta.sequence = sequence;
+
+        std::fprintf(stderr, "subscriber: drawing buffer %u, sequence %u\n", buffer_index, sequence);
+        EGLImageKHR img = egl.import_dmabuf(stored_fds[buffer_index].get(), meta);
+        if (img == EGL_NO_IMAGE_KHR) {
+            std::fprintf(stderr, "subscriber: failed to import DMA-BUF for buffer %u\n", buffer_index);
+            return false;
+        }
+        std::fprintf(stderr, "subscriber: imported DMA-BUF, drawing\n");
 
         renderer.draw(img,
                       meta.width, meta.height,
                       reinterpret_cast<PFNGLEGLIMAGETARGETTEXTURE2DOESPROC>(
                           eglGetProcAddress("glEGLImageTargetTexture2DOES")));
+        std::fprintf(stderr, "subscriber: drew quad, swapping buffers\n");
+        std::fflush(stderr);
+        // Dispatch pending Wayland events before swap to avoid blocking
+        win.dispatch_pending();
         egl.swap_buffers();
+        std::fprintf(stderr, "subscriber: swap_buffers done\n");
+        std::fflush(stderr);
         egl.destroy_image(img);
-        // Close our copy of the dmabuf fd: EGL took its own reference at
-        // import time, the GPU read at draw time, and we no longer need it.
-        dmabuf_fd.reset();
+        std::fprintf(stderr, "subscriber: destroyed image, sending ACK\n");
+        std::fflush(stderr);
 
-        return send_ack(sock.get());
+        // Send ACK with sequence number
+        if (dmabuf::send_ack(sock.get(), sequence) != 0) {
+            std::fprintf(stderr, "subscriber: failed to send ACK\n");
+            return false;
+        }
+
+        return true;
     };
 
-    if (!draw_one(first_meta, first_dmabuf)) return 1;
+    // Process first frame
+    FrameDataMessage first_frame{};
+    if (dmabuf::recv_frame_data(sock.get(), first_frame) != 0) {
+        std::fprintf(stderr, "subscriber: failed to receive first frame data\n");
+        return 1;
+    }
+
+    if (!draw_one(first_frame.buffer_index, first_frame.sequence)) {
+        std::fprintf(stderr, "subscriber: draw_one failed for first frame\n");
+        return 1;
+    }
     win.dispatch_pending();
     ++frames_since_log;
 
     while (g_running.load() && !win.should_close()) {
-        FrameMeta meta{};
-        int fd = -1;
-        int rr = dmabuf::recv_frame(sock.get(), meta, fd);
-        if (rr == 1) { std::printf("subscriber: peer closed\n"); break; }
-        if (rr < 0)  break;
+        FrameDataMessage frame_data{};
+        if (dmabuf::recv_frame_data(sock.get(), frame_data) != 0) {
+            std::printf("subscriber: peer closed\n");
+            break;
+        }
 
-        ScopedFd dmabuf_fd(fd);
-        if (!draw_one(meta, dmabuf_fd)) break;
+        if (!draw_one(frame_data.buffer_index, frame_data.sequence)) {
+            std::fprintf(stderr, "subscriber: draw_one failed for frame %u\n", frame_data.sequence);
+            break;
+        }
 
-        if (!win.dispatch_pending()) break;
+        if (!win.dispatch_pending()) {
+            std::fprintf(stderr, "subscriber: win.dispatch_pending() failed\n");
+            break;
+        }
 
         ++frames_since_log;
         auto now = std::chrono::steady_clock::now();
