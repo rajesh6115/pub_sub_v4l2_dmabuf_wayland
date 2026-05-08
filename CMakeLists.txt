@@ -18,7 +18,7 @@ pkg_check_modules(WAYLAND_PROTOS  REQUIRED wayland-protocols>=1.12)
 pkg_check_modules(WAYLAND_SCANNER REQUIRED wayland-scanner)
 pkg_check_modules(EGL             REQUIRED egl)
 pkg_check_modules(GLES2           REQUIRED glesv2)
-pkg_check_modules(LIBV4L2         REQUIRED libv4l2)
+#pkg_check_modules(LIBV4L2         REQUIRED libv4l2)
 pkg_check_modules(LIBDRM          REQUIRED libdrm)
 
 # ---- Generate xdg-shell client glue from the protocol XML -----------------
