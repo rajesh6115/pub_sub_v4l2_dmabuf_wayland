@@ -110,13 +110,13 @@ int main(int argc, char** argv) {
     init.stride = cap.stride();
     init.size = cap.size_image();
 
-    std::fprintf(stderr, "publisher: about to send INIT message with %zu FDs\n", all_buffer_fds.size());
+    // std::fprintf(stderr, "publisher: about to send INIT message with %zu FDs\n", all_buffer_fds.size());
     if (dmabuf::send_init_message(client.get(), init, all_buffer_fds) < 0) {
-        std::fprintf(stderr, "publisher: failed to send INIT message\n");
+        // std::fprintf(stderr, "publisher: failed to send INIT message\n");
         return 1;
     }
     std::printf("publisher: sent INIT with %u buffer FDs\n", init.buffer_count);
-    std::fprintf(stderr, "publisher: INIT message sent successfully\n");
+    // std::fprintf(stderr, "publisher: INIT message sent successfully\n");
 
     auto last_log = std::chrono::steady_clock::now();
     uint32_t frames_since_log = 0;
@@ -139,13 +139,13 @@ int main(int argc, char** argv) {
 
         // Wait for subscriber's ACK
         uint32_t ack_seq = 0;
-        std::fprintf(stderr, "publisher: waiting for ACK...\n");
+        // std::fprintf(stderr, "publisher: waiting for ACK...\n");
         if (dmabuf::recv_ack(client.get(), ack_seq) != 0) {
-            std::fprintf(stderr, "publisher: failed to receive ACK\n");
+            // std::fprintf(stderr, "publisher: failed to receive ACK\n");
             cap.requeue(idx);
             break;
         }
-        std::fprintf(stderr, "publisher: received ACK for sequence %u\n", ack_seq);
+        // std::fprintf(stderr, "publisher: received ACK for sequence %u\n", ack_seq);
 
         if (!cap.requeue(idx)) break;
 

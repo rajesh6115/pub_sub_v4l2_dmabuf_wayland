@@ -187,8 +187,8 @@ static int send_message(int sock_fd, MessageType type,
     header.type = static_cast<uint32_t>(type);
     header.length = payload_len;
 
-    std::fprintf(stderr, "send_message: type=%d, payload_len=%zu, fd_count=%zu\n",
-                 type, payload_len, fd_count);
+    // std::fprintf(stderr, "send_message: type=%d, payload_len=%zu, fd_count=%zu\n",
+    //              type, payload_len, fd_count);
 
     char cbuf[CMSG_SPACE(sizeof(int) * fd_count)];
     std::memset(cbuf, 0, sizeof(cbuf));
@@ -211,7 +211,7 @@ static int send_message(int sock_fd, MessageType type,
         cmsg->cmsg_type = SCM_RIGHTS;
         cmsg->cmsg_len = CMSG_LEN(sizeof(int) * fd_count);
         std::memcpy(CMSG_DATA(cmsg), fds, sizeof(int) * fd_count);
-        std::fprintf(stderr, "send_message: FDs prepared, cmsg_len=%zu\n", cmsg->cmsg_len);
+        // std::fprintf(stderr, "send_message: FDs prepared, cmsg_len=%zu\n", cmsg->cmsg_len);
     }
 
     ssize_t n = ::sendmsg(sock_fd, &msg, MSG_NOSIGNAL);
@@ -222,22 +222,22 @@ static int send_message(int sock_fd, MessageType type,
 
     size_t expected = sizeof(header) + payload_len;
     if (static_cast<size_t>(n) != expected) {
-        std::fprintf(stderr, "send_message: short write %zd of %zu\n", n, expected);
+        // std::fprintf(stderr, "send_message: short write %zd of %zu\n", n, expected);
         return -1;
     }
-    std::fprintf(stderr, "send_message: sent %zd bytes\n", n);
+    // std::fprintf(stderr, "send_message: sent %zd bytes\n", n);
     return 0;
 }
 
 // Send INIT message with all buffer FDs
 int send_init_message(int sock_fd, const InitMessage& init,
                       const std::vector<int>& fds) {
-    std::fprintf(stderr, "send_init_message: sending %zu FDs\n", fds.size());
-    std::fprintf(stderr, "send_init_message: sizeof(InitMessage)=%zu\n", sizeof(init));
+    // std::fprintf(stderr, "send_init_message: sending %zu FDs\n", fds.size());
+    // std::fprintf(stderr, "send_init_message: sizeof(InitMessage)=%zu\n", sizeof(init));
     int ret = send_message(sock_fd, MessageType::INIT,
                        &init, sizeof(init),
                        fds.data(), fds.size());
-    std::fprintf(stderr, "send_init_message: result=%d\n", ret);
+    // std::fprintf(stderr, "send_init_message: result=%d\n", ret);
     return ret;
 }
 
@@ -253,7 +253,7 @@ int send_ack(int sock_fd, uint32_t sequence) {
     msg.sequence = sequence;
     int ret = send_message(sock_fd, MessageType::ACK,
                        &msg, sizeof(msg));
-    std::fprintf(stderr, "send_ack: sent ACK for sequence %u, result=%d\n", sequence, ret);
+    // std::fprintf(stderr, "send_ack: sent ACK for sequence %u, result=%d\n", sequence, ret);
     return ret;
 }
 
@@ -309,10 +309,10 @@ static int recv_message(int sock_fd, MessageType& type,
         msg.msg_control = cbuf;
         msg.msg_controllen = sizeof(cbuf);
 
-        std::fprintf(stderr, "recv_message: waiting for header+payload+FDs (expected %zu FDs)...\n", expected_fd_count);
+        // std::fprintf(stderr, "recv_message: waiting for header+payload+FDs (expected %zu FDs)...\n", expected_fd_count);
         ssize_t n = ::recvmsg(sock_fd, &msg, MSG_CMSG_CLOEXEC);
-        std::fprintf(stderr, "recv_message: recvmsg returned %zd, msg_controllen=%zu, msg_flags=%d\n",
-                     n, msg.msg_controllen, msg.msg_flags);
+        // std::fprintf(stderr, "recv_message: recvmsg returned %zd, msg_controllen=%zu, msg_flags=%d\n",
+        //              n, msg.msg_controllen, msg.msg_flags);
         if (n < 0) {
             std::perror("recvmsg");
             return -1;
@@ -320,23 +320,23 @@ static int recv_message(int sock_fd, MessageType& type,
 
         // Check if we received enough for header
         if (n < static_cast<ssize_t>(sizeof(header))) {
-            std::fprintf(stderr, "recv_message: short read %zd of %zu\n", n, sizeof(header));
+            // std::fprintf(stderr, "recv_message: short read %zd of %zu\n", n, sizeof(header));
             return -1;
         }
 
         if (header.magic != kMessageMagic) {
-            std::fprintf(stderr, "recv_message: invalid magic 0x%x\n", header.magic);
+            // std::fprintf(stderr, "recv_message: invalid magic 0x%x\n", header.magic);
             return -1;
         }
 
-        std::fprintf(stderr, "recv_message: received header, type=%d, length=%d\n",
-                     header.type, header.length);
+        // std::fprintf(stderr, "recv_message: received header, type=%d, length=%d\n",
+        //              header.type, header.length);
 
         type = static_cast<MessageType>(header.type);
 
         // Receive FDs from ancillary data
         if (fds && msg.msg_controllen > 0) {
-            std::fprintf(stderr, "recv_message: checking for FDs in ancillary data\n");
+            // std::fprintf(stderr, "recv_message: checking for FDs in ancillary data\n");
             for (cmsghdr* cmsg = CMSG_FIRSTHDR(&msg); cmsg;
                  cmsg = CMSG_NXTHDR(&msg, cmsg)) {
                 if (cmsg->cmsg_level == SOL_SOCKET &&
@@ -345,7 +345,7 @@ static int recv_message(int sock_fd, MessageType& type,
                     size_t fd_count = fd_bytes / sizeof(int);
                     fds->resize(fd_count);
                     std::memcpy(fds->data(), CMSG_DATA(cmsg), fd_bytes);
-                    std::fprintf(stderr, "recv_message: received %zu FDs\n", fd_count);
+                    // std::fprintf(stderr, "recv_message: received %zu FDs\n", fd_count);
                     break;
                 }
             }
@@ -371,11 +371,11 @@ static int recv_message(int sock_fd, MessageType& type,
         msg.msg_control = cbuf;
         msg.msg_controllen = sizeof(cbuf);
 
-        std::fprintf(stderr, "recv_message: waiting for header+payload (no FDs)...\n");
+        // std::fprintf(stderr, "recv_message: waiting for header+payload (no FDs)...\n");
         ssize_t n = ::recvmsg(sock_fd, &msg, MSG_CMSG_CLOEXEC);
-        std::fprintf(stderr, "recv_message: recvmsg returned %zd, msg_controllen=%zu, msg_flags=%d\n",
-                     n, msg.msg_controllen, msg.msg_flags);
-        std::fflush(stderr);
+        // std::fprintf(stderr, "recv_message: recvmsg returned %zd, msg_controllen=%zu, msg_flags=%d\n",
+        //              n, msg.msg_controllen, msg.msg_flags);
+        // std::fflush(stderr);
         if (n < 0) {
             std::perror("recvmsg");
             return -1;
@@ -383,24 +383,24 @@ static int recv_message(int sock_fd, MessageType& type,
 
         // Check if we received enough for header
         if (n < static_cast<ssize_t>(sizeof(header))) {
-            std::fprintf(stderr, "recv_message: short read %zd of %zu\n", n, sizeof(header));
+            // std::fprintf(stderr, "recv_message: short read %zd of %zu\n", n, sizeof(header));
             return -1;
         }
 
         if (header.magic != kMessageMagic) {
-            std::fprintf(stderr, "recv_message: invalid magic 0x%x\n", header.magic);
+            // std::fprintf(stderr, "recv_message: invalid magic 0x%x\n", header.magic);
             return -1;
         }
 
-        std::fprintf(stderr, "recv_message: received header, type=%d, length=%d\n",
-                     header.type, header.length);
+        // std::fprintf(stderr, "recv_message: received header, type=%d, length=%d\n",
+        //              header.type, header.length);
 
         type = static_cast<MessageType>(header.type);
 
         // Verify we received the full message
         size_t expected = sizeof(header) + (payload && payload_len ? *payload_len : 0);
         if (static_cast<size_t>(n) != expected) {
-            std::fprintf(stderr, "recv_message: short read %zd of %zu\n", n, expected);
+            // std::fprintf(stderr, "recv_message: short read %zd of %zu\n", n, expected);
             return -1;
         }
 
@@ -411,7 +411,7 @@ static int recv_message(int sock_fd, MessageType& type,
 // Receive INIT message and all buffer FDs
 int recv_init_message(int sock_fd, InitMessage& init,
                       std::vector<int>& fds) {
-    std::fprintf(stderr, "recv_init_message: waiting for INIT message...\n");
+    // std::fprintf(stderr, "recv_init_message: waiting for INIT message...\n");
     MessageType type;
     size_t payload_len = sizeof(init);
     // We expect up to 256 FDs (max allowed by protocol)
@@ -419,11 +419,11 @@ int recv_init_message(int sock_fd, InitMessage& init,
         return -1;
     }
     if (type != MessageType::INIT) {
-        std::fprintf(stderr, "recv_init_message: expected INIT, got %d\n", type);
+        // std::fprintf(stderr, "recv_init_message: expected INIT, got %d\n", type);
         return -1;
     }
-    std::fprintf(stderr, "recv_init_message: received INIT with %u buffers, %zu FDs\n",
-                 init.buffer_count, fds.size());
+    // std::fprintf(stderr, "recv_init_message: received INIT with %u buffers, %zu FDs\n",
+    //              init.buffer_count, fds.size());
     return 0;
 }
 
@@ -443,14 +443,14 @@ int recv_ack(int sock_fd, uint32_t& sequence) {
     MessageType type;
     AckMessage msg{};
     size_t payload_len = sizeof(msg);
-    std::fprintf(stderr, "recv_ack: waiting for ACK message...\n");
+    // std::fprintf(stderr, "recv_ack: waiting for ACK message...\n");
     if (recv_message(sock_fd, type, &msg, &payload_len) != 0) {
-        std::fprintf(stderr, "recv_ack: recv_message failed\n");
+        // std::fprintf(stderr, "recv_ack: recv_message failed\n");
         return -1;
     }
-    std::fprintf(stderr, "recv_ack: received type=%d, sequence=%u\n", type, msg.sequence);
+    // std::fprintf(stderr, "recv_ack: received type=%d, sequence=%u\n", type, msg.sequence);
     if (type != MessageType::ACK) {
-        std::fprintf(stderr, "recv_ack: expected ACK (%d), got %d\n", (int)MessageType::ACK, type);
+        // std::fprintf(stderr, "recv_ack: expected ACK (%d), got %d\n", (int)MessageType::ACK, type);
         return -1;
     }
     sequence = msg.sequence;

@@ -59,15 +59,15 @@ int main(int argc, char** argv) {
     }
 
     // Receive INIT message with all buffer FDs (one-time setup)
-    std::fprintf(stderr, "subscriber: waiting for INIT message...\n");
+    // std::fprintf(stderr, "subscriber: waiting for INIT message...\n");
     InitMessage init{};
     std::vector<int> raw_fds;
 
     if (dmabuf::recv_init_message(sock.get(), init, raw_fds) != 0) {
-        std::fprintf(stderr, "subscriber: failed to receive INIT message\n");
+        // std::fprintf(stderr, "subscriber: failed to receive INIT message\n");
         return 1;
     }
-    std::fprintf(stderr, "subscriber: INIT message received successfully\n");
+    // std::fprintf(stderr, "subscriber: INIT message received successfully\n");
 
     std::printf("subscriber: received INIT with %u buffers (%ux%u format=0x%x stride=%u)\n",
                 init.buffer_count, init.width, init.height,
@@ -96,8 +96,8 @@ int main(int argc, char** argv) {
 
     auto draw_one = [&](uint32_t buffer_index, uint32_t sequence) -> bool {
         if (buffer_index >= stored_fds.size()) {
-            std::fprintf(stderr, "subscriber: invalid buffer index %u (max %zu)\n",
-                        buffer_index, stored_fds.size());
+            // std::fprintf(stderr, "subscriber: invalid buffer index %u (max %zu)\n",
+            //             buffer_index, stored_fds.size());
             return false;
         }
 
@@ -110,32 +110,32 @@ int main(int argc, char** argv) {
         meta.size = init.size;
         meta.sequence = sequence;
 
-        std::fprintf(stderr, "subscriber: drawing buffer %u, sequence %u\n", buffer_index, sequence);
+        // std::fprintf(stderr, "subscriber: drawing buffer %u, sequence %u\n", buffer_index, sequence);
         EGLImageKHR img = egl.import_dmabuf(stored_fds[buffer_index].get(), meta);
         if (img == EGL_NO_IMAGE_KHR) {
-            std::fprintf(stderr, "subscriber: failed to import DMA-BUF for buffer %u\n", buffer_index);
+            // std::fprintf(stderr, "subscriber: failed to import DMA-BUF for buffer %u\n", buffer_index);
             return false;
         }
-        std::fprintf(stderr, "subscriber: imported DMA-BUF, drawing\n");
+        // std::fprintf(stderr, "subscriber: imported DMA-BUF, drawing\n");
 
         renderer.draw(img,
                       meta.width, meta.height,
                       reinterpret_cast<PFNGLEGLIMAGETARGETTEXTURE2DOESPROC>(
                           eglGetProcAddress("glEGLImageTargetTexture2DOES")));
-        std::fprintf(stderr, "subscriber: drew quad, swapping buffers\n");
-        std::fflush(stderr);
+        // std::fprintf(stderr, "subscriber: drew quad, swapping buffers\n");
+        // std::fflush(stderr);
         // Dispatch pending Wayland events before swap to avoid blocking
         win.dispatch_pending();
         egl.swap_buffers();
-        std::fprintf(stderr, "subscriber: swap_buffers done\n");
-        std::fflush(stderr);
+        // std::fprintf(stderr, "subscriber: swap_buffers done\n");
+        // std::fflush(stderr);
         egl.destroy_image(img);
-        std::fprintf(stderr, "subscriber: destroyed image, sending ACK\n");
-        std::fflush(stderr);
+        // std::fprintf(stderr, "subscriber: destroyed image, sending ACK\n");
+        // std::fflush(stderr);
 
         // Send ACK with sequence number
         if (dmabuf::send_ack(sock.get(), sequence) != 0) {
-            std::fprintf(stderr, "subscriber: failed to send ACK\n");
+            // std::fprintf(stderr, "subscriber: failed to send ACK\n");
             return false;
         }
 
@@ -145,12 +145,12 @@ int main(int argc, char** argv) {
     // Process first frame
     FrameDataMessage first_frame{};
     if (dmabuf::recv_frame_data(sock.get(), first_frame) != 0) {
-        std::fprintf(stderr, "subscriber: failed to receive first frame data\n");
+        // std::fprintf(stderr, "subscriber: failed to receive first frame data\n");
         return 1;
     }
 
     if (!draw_one(first_frame.buffer_index, first_frame.sequence)) {
-        std::fprintf(stderr, "subscriber: draw_one failed for first frame\n");
+        // std::fprintf(stderr, "subscriber: draw_one failed for first frame\n");
         return 1;
     }
     win.dispatch_pending();
@@ -164,12 +164,12 @@ int main(int argc, char** argv) {
         }
 
         if (!draw_one(frame_data.buffer_index, frame_data.sequence)) {
-            std::fprintf(stderr, "subscriber: draw_one failed for frame %u\n", frame_data.sequence);
+            // std::fprintf(stderr, "subscriber: draw_one failed for frame %u\n", frame_data.sequence);
             break;
         }
 
         if (!win.dispatch_pending()) {
-            std::fprintf(stderr, "subscriber: win.dispatch_pending() failed\n");
+            // std::fprintf(stderr, "subscriber: win.dispatch_pending() failed\n");
             break;
         }
 
