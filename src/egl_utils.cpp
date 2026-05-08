@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <unordered_map>
 #include <vector>
 
 #include <drm_fourcc.h>
@@ -13,7 +14,17 @@ namespace dmabuf {
 // ---------- EglContext -----------------------------------------------------
 
 EglContext::~EglContext() {
+    destroy_cached_images();
     destroy();
+}
+
+void EglContext::destroy_cached_images() {
+    for (auto& [fd, img] : cached_images_) {
+        if (img != EGL_NO_IMAGE_KHR) {
+            eglDestroyImageKHR_(display_, img);
+        }
+    }
+    cached_images_.clear();
 }
 
 bool EglContext::init(wl_display* wl_display, wl_egl_window* egl_window) {
@@ -115,6 +126,7 @@ bool EglContext::init(wl_display* wl_display, wl_egl_window* egl_window) {
 }
 
 void EglContext::destroy() {
+    destroy_cached_images();
     if (display_ != EGL_NO_DISPLAY) {
         eglMakeCurrent(display_, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         if (surface_ != EGL_NO_SURFACE) eglDestroySurface(display_, surface_);
@@ -171,6 +183,21 @@ EGLImageKHR EglContext::import_dmabuf(int dmabuf_fd, const FrameMeta& meta) {
         attrs.data());
     if (img == EGL_NO_IMAGE_KHR) {
         std::fprintf(stderr, "eglCreateImageKHR failed: 0x%x\n", eglGetError());
+    }
+    return img;
+}
+
+EGLImageKHR EglContext::import_dmabuf_cached(int dmabuf_fd, const FrameMeta& meta) {
+    // Check if we already have a cached image for this FD
+    auto it = cached_images_.find(dmabuf_fd);
+    if (it != cached_images_.end() && it->second != EGL_NO_IMAGE_KHR) {
+        return it->second;
+    }
+
+    // Create new image and cache it
+    EGLImageKHR img = import_dmabuf(dmabuf_fd, meta);
+    if (img != EGL_NO_IMAGE_KHR) {
+        cached_images_[dmabuf_fd] = img;
     }
     return img;
 }

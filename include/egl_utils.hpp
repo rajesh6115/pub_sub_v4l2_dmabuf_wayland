@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <unordered_map>
 
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -33,7 +34,15 @@ public:
     // EGL takes its own reference on the buffer.
     EGLImageKHR import_dmabuf(int dmabuf_fd, const FrameMeta& meta);
 
+    // Import a DMA-BUF and cache the EGLImage for reuse. If an EGLImage for
+    // this fd already exists, returns the cached one. The caller should NOT
+    // destroy cached images - they are managed by the cache.
+    EGLImageKHR import_dmabuf_cached(int dmabuf_fd, const FrameMeta& meta);
+
     void destroy_image(EGLImageKHR image);
+
+    // Destroy all cached EGLImages
+    void destroy_cached_images();
 
     void swap_buffers();
 
@@ -55,6 +64,10 @@ private:
 
     bool has_dma_buf_import_ = false;
     bool has_modifiers_ = false;
+
+    // Cache of EGLImages keyed by DMA-BUF FD. Used to avoid recreating
+    // EGLImages for the same buffer across multiple frames.
+    std::unordered_map<int, EGLImageKHR> cached_images_;
 };
 
 // Tiny GL renderer that draws a fullscreen textured quad, sampling either an

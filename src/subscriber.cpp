@@ -2,10 +2,13 @@
 // context on it, then loops:
 //   INIT (receive all FDs once) -> FRAME_DATA (receive index only) ->
 //   EGLImageKHR(LINUX_DMA_BUF_EXT) -> glEGLImageTargetTexture2DOES ->
-//   draw quad -> eglSwapBuffers -> eglDestroyImage -> send ack
+//   draw quad -> eglSwapBuffers -> send ack
 //
 // The ack closes the loop with the publisher so it knows the buffer is
 // safe to re-queue.
+//
+// With EGLImage caching: images are created once per buffer and reused
+// across frames, avoiding repeated eglCreateImageKHR calls.
 
 #include <atomic>
 #include <chrono>
@@ -111,12 +114,14 @@ int main(int argc, char** argv) {
         meta.sequence = sequence;
 
         // std::fprintf(stderr, "subscriber: drawing buffer %u, sequence %u\n", buffer_index, sequence);
-        EGLImageKHR img = egl.import_dmabuf(stored_fds[buffer_index].get(), meta);
+        // Use cached EGLImage - created once per buffer, reused across frames
+        EGLImageKHR img = egl.import_dmabuf_cached(stored_fds[buffer_index].get(), meta);
         if (img == EGL_NO_IMAGE_KHR) {
             // std::fprintf(stderr, "subscriber: failed to import DMA-BUF for buffer %u\n", buffer_index);
             return false;
         }
-        // std::fprintf(stderr, "subscriber: imported DMA-BUF, drawing\n");
+        // std::fprintf(stderr, "subscriber: imported DMA-BUF (cached=%s), drawing\n",
+        //              (img != egl.import_dmabuf(stored_fds[buffer_index].get(), meta)) ? "yes" : "no");
 
         renderer.draw(img,
                       meta.width, meta.height,
@@ -129,9 +134,8 @@ int main(int argc, char** argv) {
         egl.swap_buffers();
         // std::fprintf(stderr, "subscriber: swap_buffers done\n");
         // std::fflush(stderr);
-        egl.destroy_image(img);
-        // std::fprintf(stderr, "subscriber: destroyed image, sending ACK\n");
-        // std::fflush(stderr);
+        // NOTE: Do NOT destroy cached images - they persist for the lifetime of the context
+        // egl.destroy_image(img);  // Removed for caching
 
         // Send ACK with sequence number
         if (dmabuf::send_ack(sock.get(), sequence) != 0) {
@@ -185,6 +189,9 @@ int main(int argc, char** argv) {
             last_log = now;
         }
     }
+
+    // Destroy cached EGLImages on shutdown
+    egl.destroy_cached_images();
 
     std::printf("subscriber: shutting down\n");
     return 0;
